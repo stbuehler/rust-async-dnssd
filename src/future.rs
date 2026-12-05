@@ -26,7 +26,6 @@ type CallbackContext<T> = Option<oneshot::Sender<io::Result<T>>>;
 
 struct Inner<S: EventedService, T> {
 	service: S,
-	_sender: Box<CallbackContext<T>>,
 	receiver: oneshot::Receiver<io::Result<T>>,
 }
 
@@ -44,32 +43,37 @@ impl<S: EventedService, T> ServiceFuture<S, T> {
 	{
 		let sender = context as *mut CallbackContext<T>;
 		let sender: &mut CallbackContext<T> = unsafe { &mut *sender };
-		let sender = sender.take().expect("callback must be run only once");
+		// libdns_sd invokes a record's callback again if the daemon connection
+		// is lost or a unique record later conflicts. Only the first invocation
+		// has a waiting receiver; ignore subsequent calls instead of panicking
+		// across the C FFI boundary.
+		let Some(sender) = sender.take() else {
+			return;
+		};
 
 		let data = Error::from(error_code)
 			.map_err(io::Error::from)
 			.and_then(|()| f());
 
-		sender.send(data).expect("receiver must still be alive");
+		let _ = sender.send(data);
 	}
 
-	pub(crate) fn new_with<R, F>(service: S, f: F) -> io::Result<(Self, R)>
+	/// Creates a future and returns the callback context to the caller so it
+	/// can be kept alive for the lifetime of the underlying registration/record.
+	pub(crate) fn new_with<R, F>(
+		service: S,
+		f: F,
+	) -> io::Result<(Self, R, Box<dyn std::any::Any + Send + Sync>)>
 	where
 		F: FnOnce(*mut c_void) -> Result<R, Error>,
+		T: Send + Sync + 'static,
 	{
 		let (sender, receiver) = oneshot::channel::<io::Result<T>>();
 		let mut sender = Box::new(Some(sender));
 
 		let res = f(box_raw(&mut sender))?;
 
-		Ok((
-			Self(Some(Inner {
-				service,
-				_sender: sender,
-				receiver,
-			})),
-			res,
-		))
+		Ok((Self(Some(Inner { service, receiver })), res, sender))
 	}
 }
 

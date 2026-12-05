@@ -15,6 +15,11 @@ use crate::{
 pub struct Record(inner::DNSRecord);
 
 impl Record {
+	#[cfg(test)]
+	pub(crate) fn context_ptr(&self) -> *mut std::os::raw::c_void {
+		self.0.context_ptr()
+	}
+
 	/// Type of the record
 	pub fn rr_type(&self) -> Type {
 		self.0.rr_type()
