@@ -33,9 +33,17 @@ pub struct TimeoutStream<S> {
 }
 
 impl<S: Stream> TimeoutStream<S> {
-	pin_utils::unsafe_pinned!(stream: S);
+	fn stream(self: Pin<&mut Self>) -> Pin<&mut S> {
+		// SAFETY: `stream` is structurally pinned (`TimeoutStream` never moves
+		// `stream` out and implements neither `Drop` nor a manual `Unpin`).
+		unsafe { self.map_unchecked_mut(|s| &mut s.stream) }
+	}
 
-	pin_utils::unsafe_pinned!(timeout: tokio::time::Sleep);
+	fn timeout(self: Pin<&mut Self>) -> Pin<&mut tokio::time::Sleep> {
+		// SAFETY: `timeout` is structurally pinned (`TimeoutStream` never moves
+		// `timeout` out and implements neither `Drop` nor a manual `Unpin`).
+		unsafe { self.map_unchecked_mut(|s| &mut s.timeout) }
+	}
 
 	/// Create new [`TimeoutStream`].
 	///
