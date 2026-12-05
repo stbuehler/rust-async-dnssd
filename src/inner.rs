@@ -307,6 +307,7 @@ impl SharedService {
 			service: self,
 			raw: DNSRecordRef(null_mut()),
 			rr_type: Type::TXT,
+			context: None,
 		}
 	}
 
@@ -346,6 +347,7 @@ impl SharedService {
 			service: self,
 			raw: DNSRecordRef(record_ref),
 			rr_type,
+			context: None,
 		})
 	}
 
@@ -399,6 +401,7 @@ impl SharedService {
 			service: self,
 			raw: DNSRecordRef(record_ref),
 			rr_type,
+			context: None,
 		})
 	}
 }
@@ -415,6 +418,10 @@ pub(crate) struct DNSRecord {
 	service: SharedService,
 	raw: DNSRecordRef,
 	rr_type: Type,
+	// Callback context kept alive for the lifetime of the record. Declared last
+	// so it is dropped only after `DNSServiceRemoveRecord` runs and the shared
+	// service handle is released.
+	context: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Drop for DNSRecord {
@@ -462,9 +469,28 @@ impl DNSRecord {
 		self.rr_type
 	}
 
+	#[cfg(test)]
+	pub(crate) fn context_ptr(&self) -> *mut c_void {
+		let context = self
+			.context
+			.as_ref()
+			.expect("a registered record has a context");
+		&**context as *const (dyn std::any::Any + Send + Sync) as *const u8 as *mut c_void
+	}
+
+	pub(crate) fn with_context(mut self, context: Box<dyn std::any::Any + Send + Sync>) -> Self {
+		self.context = Some(context);
+		self
+	}
+
 	// keep "forever" (until service is dropped)
 	pub(crate) fn keep(mut self) {
 		self.raw.0 = null_mut();
+		// The callback may still be invoked while the connection remains alive,
+		// so keep the context allocated instead of freeing it.
+		if let Some(context) = self.context.take() {
+			std::mem::forget(context);
+		}
 	}
 }
 

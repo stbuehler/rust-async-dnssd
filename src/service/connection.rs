@@ -143,7 +143,7 @@ impl Connection {
 	) -> io::Result<RegisterRecord> {
 		let fullname = cstr::CStr::from(&fullname)?;
 
-		let (future, record) = CallbackFuture::new_with(self.0.clone(), move |sender| {
+		let (future, record, context) = CallbackFuture::new_with(self.0.clone(), move |sender| {
 			self.0.clone().register_record(
 				data.flags.bits(),
 				data.interface.into_raw(),
@@ -159,7 +159,7 @@ impl Connection {
 
 		Ok(RegisterRecord {
 			future,
-			record: Some(record.into()),
+			record: Some(record.with_context(context).into()),
 		})
 	}
 
@@ -236,5 +236,50 @@ impl RegisterRecord {
 		// drive future to continuation, ignore errors
 		tokio::spawn(fut.map(|_| ()));
 		rec.keep();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Reproduces what Apple's `dnssd_clientstub.c` (`CallbackWithError`) does
+	/// when the daemon connection is lost or a unique record later conflicts:
+	/// it invokes the record callback again with an error long after the first
+	/// registration reply. Without keeping the callback context alive on
+	/// `DNSRecord`, this causes a heap-use-after-free (caught by ASan) and a
+	/// panic across the C FFI boundary.
+	#[tokio::test(flavor = "current_thread")]
+	async fn a_record_callback_called_again_after_the_first_reply() {
+		let connection = connect().unwrap();
+		let data = RegisterRecordData {
+			flags: RegisterRecordFlags::SHARED,
+			..Default::default()
+		};
+		let name = format!("async-dnssd-test-{}.local.", std::process::id());
+		let record = connection
+			.register_record_extended(&name, Type::TXT, b"\0", data)
+			.unwrap()
+			.await
+			.unwrap();
+		let context = record.context_ptr();
+
+		unsafe {
+			register_record_callback(
+				std::ptr::null_mut(),
+				std::ptr::null_mut(),
+				0,
+				-65563,
+				context,
+			);
+			register_record_callback(
+				std::ptr::null_mut(),
+				std::ptr::null_mut(),
+				0,
+				-65563,
+				context,
+			);
+		}
+		drop(record);
 	}
 }
